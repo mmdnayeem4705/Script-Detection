@@ -1,0 +1,9 @@
+# Minimal runtime requirements for running the web UI and language detection
+# Use this in a Python 3.11 virtual environment to avoid building heavy packages from source
+Flask>=2.0
+scikit-learn==1.7.2
+numpy==1.26.2
+Pillow==10.1.0
+pytesseract==0.3.10
+# Optional (only if you need image preprocessing with OpenCV)
+opencv-python==4.8.1.78

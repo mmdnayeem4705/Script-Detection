@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Detection Result</title>
+    <link rel="stylesheet" href="/static/style.css">
+  </head>
+  <body>
+    <div class="container">
+      <h1>Detection Result</h1>
+
+      <div class="result">
+        <h2>Detected Language</h2>
+        <p><strong>{{ result['detected_language'] }}</strong></p>
+        <p>Confidence: {{ '%.4f'|format(result['confidence']) }} ({{ '%.2f'|format(result['confidence']*100) }}%)</p>
+
+        <h3>Statistics</h3>
+        <ul>
+          <li>Total Characters: {{ result['statistics']['total_characters'] }}</li>
+          <li>Characters (no spaces): {{ result['statistics']['characters_no_spaces'] }}</li>
+          <li>Letters: {{ result['statistics']['letters'] }}</li>
+          <li>Words: {{ result['statistics']['words'] }}</li>
+          <li>Spaces: {{ result['statistics']['spaces'] }}</li>
+          <li>Lines: {{ result['statistics']['lines'] }}</li>
+        </ul>
+
+        <h3>Extracted / Input Text</h3>
+        <pre class="text-block">{{ text }}</pre>
+
+        <div class="actions">
+          <a href="/">← Back</a>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

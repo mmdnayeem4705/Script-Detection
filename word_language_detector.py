@@ -265,8 +265,31 @@ def main():
     print("  2. Enter single word/character to detect")
     print("  3. Enter multiple words separated by commas")
     print("  4. Type 'file:<filename>' to read from file")
-    print("  5. Type 'quit' to exit")
+    print("  5. Type 'image:<path>' or 'img:<path>' to extract text from image")
+    print("  6. Type 'quit' to exit")
     print("="*70)
+    
+    # Lazy-load OCR when first needed
+    _ocr = None
+    def _extract_from_image(path):
+        nonlocal _ocr
+        path = os.path.abspath(path.strip().strip('"\''))
+        if not os.path.isfile(path):
+            return None, f"File not found: {path}"
+        try:
+            if _ocr is None:
+                from image_ocr import ImageOCR
+                try:
+                    _ocr = ImageOCR(ocr_engine='easyocr')
+                except Exception:
+                    try:
+                        _ocr = ImageOCR(ocr_engine='tesseract')
+                    except Exception:
+                        return None, "OCR not available. Install: pip install easyocr (or pytesseract + Tesseract)."
+            text = _ocr.extract_text(path, preprocess=True, use_multiple_engines=False)
+            return (text, None) if text and text.strip() else (None, "No text could be extracted from the image.")
+        except Exception as e:
+            return None, str(e)
     
     while True:
         print("\n" + "-"*70)
@@ -290,8 +313,21 @@ def main():
             print("  书")
             print("\nMultiple Words:")
             print("  书, livre, книга")
+            print("\nImage (extract text from image):")
+            print("  image:photo.png   or   img:C:\\path\\to\\screenshot.jpg")
             print("="*70)
             continue
+        
+        # Check for image input
+        if user_input.lower().startswith('image:') or user_input.lower().startswith('img:'):
+            path = user_input.split(':', 1)[1].strip().strip('"\'')
+            print("Extracting text from image...")
+            text, err = _extract_from_image(path)
+            if err:
+                print(f"Error: {err}")
+                continue
+            print(f"Extracted {len(text)} characters from image.")
+            user_input = text
         
         # Check for file input
         if user_input.startswith('file:'):

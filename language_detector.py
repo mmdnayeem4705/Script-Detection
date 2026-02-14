@@ -1,262 +1,200 @@
 """
-Language Detection and Text Analysis Tool
-Detects language from text and counts letters/words/characters
+Language Detector - Load trained model and analyze text for language and statistics
+Enhanced version with confidence thresholds and better handling
 """
 
-import pickle
-import re
 import os
-from typing import Dict, List, Optional
+import re
+import pickle
+import unicodedata
 
 
-def count_characters(text: str) -> int:
+def _preprocess_text(text):
+    """Normalize text for consistent detection"""
+    if not text:
+        return ""
+    
+    # Unicode normalization
+    text = unicodedata.normalize('NFD', text)
+    
+    # Remove excessive whitespace
+    text = ' '.join(text.split())
+    
+    # Split into sentences
+    sentences = re.split(r'[।!?।.\n]+', text)
+    sentences = [s.strip() for s in sentences if s.strip()]
+    text = ' '.join(sentences[:5])
+    
+    return text[:2000]
+
+
+def _count_characters(text):
     """Count total characters (excluding spaces)"""
     return len(text.replace(' ', ''))
 
 
-def count_words(text: str) -> int:
+def _count_words(text):
     """Count words in text (handles multiple languages)"""
     words = [w for w in text.split() if w.strip()]
     return len(words)
 
 
-def count_letters(text: str) -> int:
-    """Count only alphabetic characters (letters) including Unicode"""
-    # Matches letters from various scripts (Latin, Cyrillic, Arabic, Chinese, etc.)
+def _count_letters(text):
+    """Count only alphabetic characters (letters)"""
     return len(re.findall(r'[a-zA-Z\u00C0-\u024F\u0370-\u1EFF\u0400-\u04FF\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u0800-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]', text))
 
 
-def analyze_text(text: str) -> Dict:
-    """
-    Analyze text and return comprehensive statistics
-    
-    Args:
-        text: Input text to analyze
-        
-    Returns:
-        Dictionary with character counts, word counts, and letter counts
-    """
+def _statistics(text):
+    """Compute text statistics including lines."""
+    lines = max(1, len(text.splitlines())) if text else 0
     return {
         'total_characters': len(text),
-        'characters_no_spaces': count_characters(text),
-        'words': count_words(text),
-        'letters': count_letters(text),
+        'characters_no_spaces': _count_characters(text),
+        'words': _count_words(text),
+        'letters': _count_letters(text),
         'spaces': text.count(' '),
-        'lines': len(text.split('\n'))
+        'lines': lines,
     }
 
 
 class LanguageDetector:
-    """Language detection and text analysis class"""
-    
-    def __init__(self, model_path: str = 'multilingual_detector_model.pkl'):
+    """Language detection using the trained ensemble model"""
+
+    def __init__(self, model_path='multilingual_detector_model.pkl', confidence_threshold=0.10):
         """
-        Initialize the language detector
+        Initialize detector
         
         Args:
-            model_path: Path to the trained model file
+            model_path: Path to trained model
+            confidence_threshold: Minimum confidence to return a prediction (0.0-1.0)
+                                 Set to 0.10 for balanced detection
         """
         if not os.path.exists(model_path):
             raise FileNotFoundError(
                 f"Model file not found: {model_path}\n"
-                f"Please train the model first by running: python model_trainer.py"
+                "Please train the model first: python model_trainer.py"
             )
         
-        # Load model
+        self.confidence_threshold = confidence_threshold
+        
         with open(model_path, 'rb') as f:
-            model_data = pickle.load(f)
+            data = pickle.load(f)
         
-        self.vectorizer = model_data['vectorizer']
-        self.model = model_data['model']
-        self.reverse_label_encoder = model_data['reverse_label_encoder']
-        self.labels = model_data['labels']
-        
-        print(f"Model loaded successfully from {model_path}")
-        print(f"Supported languages: {', '.join(self.labels)}")
-    
-    def detect_language(self, text: str, return_probabilities: bool = False) -> Dict:
+        self.vectorizer_char = data['vectorizer_char']
+        self.vectorizer_word = data['vectorizer_word']
+        self.model = data['model_ensemble']
+        self.reverse_label_encoder = data['reverse_label_encoder']
+
+    def analyze(self, text, include_probabilities=False):
         """
-        Detect the language of the input text
-        
-        Args:
-            text: Input text to analyze
-            return_probabilities: If True, return probabilities for all languages
-            
+        Analyze text and return detected language, confidence, and statistics.
+
         Returns:
-            Dictionary with detected language and optional probabilities
+            dict: detected_language, confidence, statistics, and optionally all_probabilities
         """
-        if not text or not text.strip():
+        text = (text or '').strip()
+        if not text:
             return {
-                'language': None,
+                'detected_language': None,
                 'confidence': 0.0,
-                'message': 'Empty text provided'
+                'statistics': _statistics(''),
+                **({'all_probabilities': {}} if include_probabilities else {}),
             }
+
+        # Preprocess text
+        processed_text = _preprocess_text(text)
         
-        # Vectorize text
-        X_vectorized = self.vectorizer.transform([text])
+        # Vectorize
+        from scipy.sparse import hstack
+        X_char = self.vectorizer_char.transform([processed_text])
+        X_word = self.vectorizer_word.transform([processed_text])
+        X_combined = hstack([X_char, X_word]).tocsr()
         
         # Predict
-        prediction_idx = self.model.predict(X_vectorized)[0]
-        probabilities = self.model.predict_proba(X_vectorized)[0]
+        idx = self.model.predict(X_combined)[0]
+        probs = self.model.predict_proba(X_combined)[0]
+        lang = self.reverse_label_encoder[idx]
+        conf = float(probs[idx])
+
+        # If confidence is below threshold, mark as low confidence
+        detected_lang = lang if conf >= self.confidence_threshold else None
         
-        predicted_language = self.reverse_label_encoder[prediction_idx]
-        confidence = probabilities[prediction_idx]
-        
-        result = {
-            'language': predicted_language,
-            'confidence': float(confidence)
+        out = {
+            'detected_language': detected_lang,
+            'confidence': conf,
+            'statistics': _statistics(text),
         }
         
-        if return_probabilities:
-            result['probabilities'] = {
-                self.reverse_label_encoder[i]: float(prob)
-                for i, prob in enumerate(probabilities)
+        if include_probabilities:
+            out['all_probabilities'] = {
+                self.reverse_label_encoder[i]: float(p) 
+                for i, p in enumerate(probs)
             }
         
-        return result
-    
-    def analyze(self, text: str, include_probabilities: bool = False) -> Dict:
+        return out
+
+    def analyze_page(self, text, include_probabilities=False):
         """
-        Complete analysis: detect language and count statistics
-        
-        Args:
-            text: Input text to analyze
-            include_probabilities: If True, include probabilities for all languages
-            
+        Analyze multi-line text with per-line breakdown and overall aggregate.
+
         Returns:
-            Dictionary with language detection and text statistics
+            dict: detected_language, confidence, statistics, languages_present,
+                  line_breakdown, and optionally all_probabilities
         """
-        # Language detection
-        lang_result = self.detect_language(text, return_probabilities=include_probabilities)
-        
-        # Text statistics
-        stats = analyze_text(text)
-        
-        # Combine results
-        result = {
-            'detected_language': lang_result['language'],
-            'confidence': lang_result['confidence'],
-            'statistics': stats
+        text = (text or '').strip()
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+        if not lines:
+            return {
+                'detected_language': None,
+                'confidence': 0.0,
+                'statistics': _statistics(text),
+                'languages_present': [],
+                'line_breakdown': [],
+                **({'all_probabilities': {}} if include_probabilities else {}),
+            }
+
+        breakdown = []
+        langs_seen = set()
+        all_probs = {}
+        confidence_scores = []
+
+        for i, ln in enumerate(lines, start=1):
+            res = self.analyze(ln, include_probabilities=include_probabilities)
+            st = res['statistics']
+            
+            breakdown.append({
+                'line_number': i,
+                'text': ln,
+                'language': res['detected_language'],
+                'confidence': res['confidence'],
+                'letter_count': st['letters'],
+                'word_count': st['words'],
+                'character_count': st['total_characters'],
+            })
+            
+            if res['detected_language']:
+                langs_seen.add(res['detected_language'])
+                confidence_scores.append(res['confidence'])
+            
+            if include_probabilities and res.get('all_probabilities'):
+                for k, v in res['all_probabilities'].items():
+                    all_probs[k] = all_probs.get(k, 0) + v
+
+        # Overall: treat full text as one sample
+        overall = self.analyze(text, include_probabilities=include_probabilities)
+
+        out = {
+            'detected_language': overall['detected_language'],
+            'confidence': overall['confidence'],
+            'statistics': overall['statistics'],
+            'languages_present': sorted(langs_seen),
+            'line_breakdown': breakdown,
         }
         
-        if include_probabilities and 'probabilities' in lang_result:
-            result['all_probabilities'] = lang_result['probabilities']
+        if include_probabilities:
+            total = sum(all_probs.values()) or 1
+            out['all_probabilities'] = {k: v / total for k, v in all_probs.items()}
         
-        return result
-    
-    def analyze_page(self, text: str, include_probabilities: bool = False) -> Dict:
-        """
-        Analyze a full page of text with detailed breakdown
-        
-        Args:
-            text: Input text (can be multiple paragraphs/lines)
-            include_probabilities: If True, include probabilities for all languages
-            
-        Returns:
-            Comprehensive analysis including per-line breakdown
-        """
-        lines = text.split('\n')
-        line_analyses = []
-        
-        for line_num, line in enumerate(lines, 1):
-            if line.strip():
-                line_result = self.analyze(line, include_probabilities=False)
-                line_analyses.append({
-                    'line_number': line_num,
-                    'text': line,
-                    'language': line_result['detected_language'],
-                    'confidence': line_result['confidence'],
-                    'letter_count': line_result['statistics']['letters'],
-                    'word_count': line_result['statistics']['words'],
-                    'character_count': line_result['statistics']['characters_no_spaces']
-                })
-        
-        # Overall analysis
-        overall = self.analyze(text, include_probabilities=include_probabilities)
-        
-        # Language distribution
-        if line_analyses:
-            lang_counts = {}
-            for line_analysis in line_analyses:
-                lang = line_analysis['language']
-                lang_counts[lang] = lang_counts.get(lang, 0) + 1
-            
-            overall['line_breakdown'] = line_analyses
-            overall['languages_present'] = list(lang_counts.keys())
-            overall['language_distribution'] = lang_counts
-        
-        return overall
+        return out
 
-
-def main():
-    """Example usage of the LanguageDetector"""
-    import sys
-    
-    # Check if model exists
-    model_path = 'multilingual_detector_model.pkl'
-    
-    if not os.path.exists(model_path):
-        print("Error: Model not found!")
-        print("Please train the model first by running: python model_trainer.py")
-        sys.exit(1)
-    
-    # Initialize detector
-    detector = LanguageDetector(model_path)
-    
-    # Example texts in different languages
-    sample_texts = [
-        "Hello, how are you today?",
-        "Hola, ¿cómo estás hoy?",
-        "Bonjour, comment allez-vous?",
-        "안녕하세요, 오늘 어떻게 지내세요?",
-        "你好，你今天怎么样？"
-    ]
-    
-    print("\n" + "="*60)
-    print("LANGUAGE DETECTION AND TEXT ANALYSIS")
-    print("="*60)
-    
-    for i, text in enumerate(sample_texts, 1):
-        print(f"\n--- Example {i} ---")
-        print(f"Text: {text}")
-        
-        result = detector.analyze(text, include_probabilities=False)
-        
-        print(f"Detected Language: {result['detected_language']} (confidence: {result['confidence']:.4f})")
-        print(f"Statistics:")
-        print(f"  - Total Characters: {result['statistics']['total_characters']}")
-        print(f"  - Characters (no spaces): {result['statistics']['characters_no_spaces']}")
-        print(f"  - Words: {result['statistics']['words']}")
-        print(f"  - Letters: {result['statistics']['letters']}")
-        print(f"  - Spaces: {result['statistics']['spaces']}")
-    
-    # Example with multi-line text
-    print("\n" + "="*60)
-    print("PAGE ANALYSIS EXAMPLE")
-    print("="*60)
-    
-    page_text = """Hello, this is English text.
-Hola, esto es texto en español.
-Bonjour, ceci est du texte en français."""
-    
-    print(f"\nPage Text:\n{page_text}\n")
-    
-    page_result = detector.analyze_page(page_text, include_probabilities=False)
-    
-    print(f"Overall Detected Language: {page_result['detected_language']}")
-    print(f"Languages Present: {', '.join(page_result.get('languages_present', []))}")
-    print(f"\nOverall Statistics:")
-    stats = page_result['statistics']
-    print(f"  - Total Letters: {stats['letters']}")
-    print(f"  - Total Words: {stats['words']}")
-    print(f"  - Total Characters (no spaces): {stats['characters_no_spaces']}")
-    
-    if 'line_breakdown' in page_result:
-        print(f"\nLine-by-Line Breakdown:")
-        for line_info in page_result['line_breakdown']:
-            print(f"  Line {line_info['line_number']}: {line_info['language']} - "
-                  f"{line_info['letter_count']} letters, {line_info['word_count']} words")
-
-
-if __name__ == '__main__':
-    main()

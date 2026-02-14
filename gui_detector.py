@@ -32,13 +32,42 @@ class LanguageDetectionGUI:
         self.model_path = 'multilingual_detector_model.pkl'
         self.detector = None
         self.ocr = None
+        self.ocr_available = False
         
         # Initialize components
-        self.load_model()
+        if not self.load_model():
+            return
+
+        # Check OCR availability (do not instantiate heavy OCR readers here)
+        try:
+            self.ocr_available = self._check_ocr_available()
+        except Exception:
+            self.ocr_available = False
+
         self.setup_ui()
+
+    def _check_ocr_available(self):
+        """Quick check for installed OCR engines without loading heavy models.
+
+        Returns True if EasyOCR is importable or if pytesseract + Tesseract are available.
+        """
+        try:
+            import easyocr  # type: ignore
+            return True
+        except Exception:
+            try:
+                import pytesseract  # type: ignore
+                # Ensure Tesseract executable is available/configured
+                try:
+                    pytesseract.get_tesseract_version()
+                    return True
+                except Exception:
+                    return False
+            except Exception:
+                return False
     
     def load_model(self):
-        """Load the language detection model"""
+        """Load the language detection model. Returns False on failure (root is destroyed)."""
         if not os.path.exists(self.model_path):
             messagebox.showerror(
                 "Model Not Found",
@@ -47,16 +76,17 @@ class LanguageDetectionGUI:
                 "  python model_trainer.py"
             )
             self.root.destroy()
-            return
+            return False
         
         try:
             from language_detector import LanguageDetector
             self.detector = LanguageDetector(self.model_path)
             print("Model loaded successfully!")
+            return True
         except Exception as e:
             messagebox.showerror("Error", f"Failed to load model: {e}")
             self.root.destroy()
-            return
+            return False
     
     def setup_ui(self):
         """Setup the user interface"""
@@ -89,18 +119,29 @@ class LanguageDetectionGUI:
         ).grid(row=0, column=0, padx=(0, 10), pady=5)
         
         # Image file button
+        img_btn_state = tk.NORMAL if self.ocr_available else tk.DISABLED
         ttk.Button(
             input_frame,
-            text="Upload Image File (.jpg, .png, .jpeg)",
+            text="Upload Image (.jpg, .png)",
             command=self.upload_image_file,
-            width=25
+            width=22,
+            state=img_btn_state
         ).grid(row=0, column=1, padx=(0, 10), pady=5)
+        
+        # Upload Image & Detect (one-click)
+        ttk.Button(
+            input_frame,
+            text="Upload Image & Detect",
+            command=self.upload_image_and_detect,
+            width=22,
+            state=img_btn_state
+        ).grid(row=0, column=2, padx=(0, 10), pady=5)
         
         # Text input area
         ttk.Label(
             input_frame,
             text="Or enter text directly:"
-        ).grid(row=1, column=0, columnspan=2, sticky=tk.W, pady=(10, 5))
+        ).grid(row=1, column=0, columnspan=3, sticky=tk.W, pady=(10, 5))
         
         self.text_input = scrolledtext.ScrolledText(
             input_frame,
@@ -108,7 +149,7 @@ class LanguageDetectionGUI:
             wrap=tk.WORD,
             font=("Arial", 10)
         )
-        self.text_input.grid(row=2, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=(0, 10))
+        self.text_input.grid(row=2, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=(0, 10))
         input_frame.rowconfigure(2, weight=1)
         
         # Process button
@@ -118,10 +159,13 @@ class LanguageDetectionGUI:
             command=self.process_input,
             width=20
         )
-        process_button.grid(row=3, column=0, columnspan=2, pady=5)
+        process_button.grid(row=3, column=0, columnspan=3, pady=5)
         
         # Status bar
-        self.status_var = tk.StringVar(value="Ready - Upload a file or enter text")
+        status_msg = "Ready - Upload a file or enter text"
+        if not self.ocr_available:
+            status_msg += " (OCR unavailable: image buttons disabled)"
+        self.status_var = tk.StringVar(value=status_msg)
         status_bar = ttk.Label(
             main_frame,
             textvariable=self.status_var,
@@ -177,6 +221,13 @@ class LanguageDetectionGUI:
     
     def upload_image_file(self):
         """Upload image file and extract text using OCR"""
+        if not self.ocr_available:
+            messagebox.showerror(
+                "OCR Not Available",
+                "No OCR engine detected.\nInstall EasyOCR: pip install easyocr\nor install Tesseract and pytesseract."
+            )
+            self.status_var.set("OCR not available")
+            return
         file_path = filedialog.askopenfilename(
             title="Select Image File",
             filetypes=[
@@ -190,15 +241,23 @@ class LanguageDetectionGUI:
             self.root.update()
             
             try:
-                # Try to use OCR with multiple engines
+                # Try to use OCR with multiple engines; function returns None on failure
                 text = self.extract_text_from_image(file_path, use_multiple=True)
-                
+
+                if text is None:
+                    # OCR engine not available or initialization failed
+                    messagebox.showerror(
+                        "OCR Not Available",
+                        "OCR functionality not available.\n\nInstall EasyOCR (recommended):\n  python -m pip install easyocr\n\nOr install Tesseract OCR and bindings:\n  python -m pip install pytesseract pillow opencv-python\n  And install Tesseract from: https://github.com/tesseract-ocr/tesseract/wiki"
+                    )
+                    self.status_var.set("OCR not available")
+                    return
+
                 if text and len(text.strip()) > 0:
                     self.text_input.delete(1.0, tk.END)
                     self.text_input.insert(1.0, text)
-                    
+
                     # Show extracted text preview
-                    # Show more detailed status
                     words = len(text.split())
                     preview = text[:80].replace('\n', ' ') + "..." if len(text) > 80 else text.replace('\n', ' ')
                     self.status_var.set(
@@ -208,58 +267,93 @@ class LanguageDetectionGUI:
                 else:
                     messagebox.showwarning(
                         "No Text Found",
-                        "Could not extract any text from the image.\n"
-                        "Please ensure the image contains readable text."
+                        "Could not extract any text from the image.\nPlease ensure the image contains readable text."
                     )
                     self.status_var.set("No text extracted from image")
-            
-            except ImportError as e:
+
+            except Exception as e:
+                messagebox.showerror("Error", "Failed to extract text from image.")
+                self.status_var.set("Error extracting text from image")
+    
+    def upload_image_and_detect(self):
+        """Upload image, extract text, and run language detection in one step"""
+        if not self.ocr_available:
+            messagebox.showerror(
+                "OCR Not Available",
+                "No OCR engine detected.\nInstall EasyOCR: pip install easyocr\nor install Tesseract and pytesseract."
+            )
+            self.status_var.set("OCR not available")
+            return
+        file_path = filedialog.askopenfilename(
+            title="Select Image File",
+            filetypes=[
+                ("Image files", "*.jpg *.jpeg *.png *.bmp *.gif *.tiff"),
+                ("All files", "*.*")
+            ]
+        )
+        if not file_path:
+            return
+        self.status_var.set("Extracting text from image...")
+        self.root.update()
+        try:
+            text = self.extract_text_from_image(file_path, use_multiple=True)
+            if text is None:
                 messagebox.showerror(
                     "OCR Not Available",
-                    f"OCR functionality not available:\n{e}\n\n"
-                    "Please install OCR dependencies:\n"
-                    "  pip install pytesseract pillow opencv-python\n"
-                    "Or install EasyOCR:\n"
-                    "  pip install easyocr"
+                    "OCR functionality not available.\nInstall EasyOCR: python -m pip install easyocr\nOr install Tesseract and pytesseract."
                 )
                 self.status_var.set("OCR not available")
-            
-            except Exception as e:
-                messagebox.showerror("Error", f"Failed to extract text from image: {e}")
-                self.status_var.set("Error extracting text from image")
+                return
+
+            if text and len(text.strip()) > 0:
+                self.text_input.delete(1.0, tk.END)
+                self.text_input.insert(1.0, text)
+                self.status_var.set("Detecting language...")
+                self.root.update()
+                result = self.detector.analyze(text, include_probabilities=False)
+                output = self.format_results(text, result)
+                self.results_text.config(state=tk.NORMAL)
+                self.results_text.delete(1.0, tk.END)
+                self.results_text.insert(1.0, output)
+                self.results_text.config(state=tk.DISABLED)
+                self.status_var.set(f"Done: {os.path.basename(file_path)} — {result['detected_language']}")
+            else:
+                messagebox.showwarning(
+                    "No Text Found",
+                    "Could not extract any text from the image.\nPlease ensure the image contains readable text."
+                )
+                self.status_var.set("No text extracted from image")
+        except Exception:
+            messagebox.showerror("Error", "Failed to extract or detect language from image.")
+            self.status_var.set("Error")
     
     def extract_text_from_image(self, image_path, use_multiple=False):
         """Extract text from image using OCR"""
         try:
             from image_ocr import ImageOCR
-            if self.ocr is None:
-                # Try EasyOCR first (doesn't require system installation), fallback to Tesseract
+        except Exception:
+            # image_ocr not importable
+            return None
+
+        if self.ocr is None:
+            # Try EasyOCR first (doesn't require system installation), fallback to Tesseract
+            try:
+                self.ocr = ImageOCR(ocr_engine='easyocr')
+                print("Using EasyOCR for text extraction")
+            except Exception:
                 try:
-                    self.ocr = ImageOCR(ocr_engine='easyocr')
-                    print("Using EasyOCR for text extraction")
-                except Exception as e1:
-                    try:
-                        self.ocr = ImageOCR(ocr_engine='tesseract')
-                        print("Using Tesseract OCR for text extraction")
-                    except Exception as e2:
-                        error_msg = (
-                            "Neither OCR engine is available.\n\n"
-                            "Install EasyOCR (recommended):\n"
-                            "  python -m pip install easyocr\n\n"
-                            "Or install Tesseract OCR:\n"
-                            "  python -m pip install pytesseract pillow opencv-python\n"
-                            "  And install Tesseract from: https://github.com/tesseract-ocr/tesseract/wiki"
-                        )
-                        raise ImportError(error_msg) from e1
-            
-            # Use multiple engines for better accuracy
+                    self.ocr = ImageOCR(ocr_engine='tesseract')
+                    print("Using Tesseract OCR for text extraction")
+                except Exception:
+                    # Neither engine could be initialized
+                    return None
+
+        # Use multiple engines for better accuracy
+        try:
             text = self.ocr.extract_text(image_path, preprocess=True, use_multiple_engines=use_multiple)
             return text
-        
-        except ImportError:
-            raise
-        except Exception as e:
-            raise Exception(f"OCR extraction failed: {e}")
+        except Exception:
+            return None
     
     def process_input(self):
         """Process the input text and detect language"""
@@ -338,7 +432,8 @@ def main():
     """Main function to run the GUI"""
     root = tk.Tk()
     app = LanguageDetectionGUI(root)
-    root.mainloop()
+    if app.detector is not None:
+        root.mainloop()
 
 
 if __name__ == '__main__':
